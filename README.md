@@ -25,10 +25,6 @@ Japanese Flashcard Analyzer is an Anki add-on that mirrors Yomitan's deinflectio
 
 ## Development
 - The main add-on entry point is `__init__.py`; language transforms live in `language_transforms_yomitan.py`, and reference data resides under `docs/reference/`.
-- Run the test suite before packaging changes:
-  ```bash
-  pytest
-  ```
 - Use `build_addon.sh` to regenerate the distributable archive whenever you modify sources or documentation.
 
 ## License
