@@ -4,7 +4,8 @@ Analyzes Japanese flashcards with powerful language transform features
 """
 
 from aqt import mw, gui_hooks
-from aqt.utils import showInfo
+from aqt.utils import showInfo, showText
+from html import escape
 from anki.cards import Card
 from anki.notes import Note
 
@@ -55,6 +56,7 @@ class JapaneseAnalyzer:
     def analyze_selected_cards(self, browser, card_ids):
         """Analyze selected cards in browser"""
         results = []
+        found_japanese_text = False
         max_results = config.get("max_results_display", 20)
 
         for card_id in card_ids[:max_results]:
@@ -64,6 +66,8 @@ class JapaneseAnalyzer:
 
                 # Extract Japanese text from note fields
                 japanese_fields = self.extract_japanese_fields(note)
+                if japanese_fields:
+                    found_japanese_text = True
 
                 for field_name, field_data in japanese_fields.items():
                     text = field_data["text"]
@@ -94,13 +98,14 @@ class JapaneseAnalyzer:
                 continue
 
         # Show results
-        self.show_analysis_results(results)
+        self.show_analysis_results(results, found_japanese_text, context="Browser")
 
     def analyze_current_card(self, card: Card):
         """Analyze current card in reviewer"""
         try:
             note = card.note()
             japanese_fields = self.extract_japanese_fields(note)
+            found_japanese_text = bool(japanese_fields)
 
             results = []
             for field_name, field_data in japanese_fields.items():
@@ -117,6 +122,7 @@ class JapaneseAnalyzer:
                 analysis = self.transformer.analyze_term(text, expression=expression)
                 results.append(
                     {
+                        "card_id": card.id,
                         "field": field_name,
                         "text": text,
                         "sentence": sentence_plain,
@@ -125,7 +131,7 @@ class JapaneseAnalyzer:
                     }
                 )
 
-            self.show_card_analysis(results)
+            self.show_analysis_results(results, found_japanese_text, context="Reviewer")
         except Exception as e:
             showInfo(f"Error analyzing card: {str(e)}")
 
@@ -140,9 +146,13 @@ class JapaneseAnalyzer:
         if expression_field_name and expression_field_name in note.keys():
             expression_field = note[expression_field_name].strip()
 
-        # Only analyze 'Sentence' field
-        if "Sentence" in note.keys():
-            text = note["Sentence"]
+        target_fields = self.get_configured_target_fields()
+
+        for field_name in target_fields:
+            if field_name not in note.keys():
+                continue
+
+            text = note[field_name]
             sentence_plain = self.strip_html(text)
             extract_tags = config.get("extract_tags", ["b"]) or []
             if isinstance(extract_tags, str):
@@ -160,9 +170,9 @@ class JapaneseAnalyzer:
                     self.contains_japanese(cleaned_text)
                     and len(cleaned_text) >= min_length
                 ):
-                    field_label = "Sentence"
+                    field_label = field_name
                     if tag_used:
-                        field_label = f"Sentence (<{tag_used}>)"
+                        field_label = f"{field_name} (<{tag_used}>)"
                     japanese_fields[field_label] = {
                         "text": cleaned_text,
                         "expression": expression_field,
@@ -170,6 +180,8 @@ class JapaneseAnalyzer:
                     }
                     break  # Only take the first suitable text
 
+            if japanese_fields:
+                break  # stop after first field with Japanese text
         return japanese_fields
 
     def extract_tagged_text(self, html_text: str, tags: list) -> list:
@@ -219,10 +231,28 @@ class JapaneseAnalyzer:
         text = re.sub(r"&[a-zA-Z]+;", "", text)
         return text
 
-    def show_analysis_results(self, results):
+    def get_configured_target_fields(self) -> list:
+        """Return normalized list of configured fields to analyze."""
+        target_field_config = config.get("target_field", "Sentence")
+        if isinstance(target_field_config, (list, tuple)):
+            return [
+                str(name).strip()
+                for name in target_field_config
+                if str(name).strip()
+            ]
+
+        target_name = str(target_field_config).strip()
+        return [target_name] if target_name else []
+
+    def show_analysis_results(self, results, found_text, context="Browser"):
         """Show analysis results for multiple cards"""
+        scope = "selected cards" if context != "Reviewer" else "current card"
         if not results:
-            showInfo("No Japanese conjugations found in selected cards.")
+            target_fields = ", ".join(self.get_configured_target_fields()) or "configured fields"
+            if found_text:
+                showInfo(f"No transformations found in {scope} for {target_fields}.")
+            else:
+                showInfo(f"No Japanese text found in {scope} for {target_fields}.")
             return
 
         max_transforms = config.get("max_transforms_per_result", 5)
@@ -237,21 +267,24 @@ class JapaneseAnalyzer:
                 field_line += f" (Expression: {expression_value})"
             output.append(field_line)
             sentence_text = result.get("sentence", result["text"])
-            output.append(f"Sentence: {sentence_text}")
-            output.append(f"Extracted Term: {result['text']}")
+            output.append(f"Sentence:\n{sentence_text}")
+            output.append(f"Extracted Term:\n{result['text']}")
             output.append(
                 f"Base forms: {', '.join(result['analysis']['base_forms'][:5])}"
             )
 
-            if result["analysis"]["transformations"]:
+            transformations = result["analysis"]["transformations"]
+            if transformations:
                 output.append("Transformations:")
-                for trans in result["analysis"]["transformations"][:max_transforms]:
-                    transform_line = (
-                        f"  → {trans['base_form']} ({' → '.join(trans['transforms'])})"
-                    )
+                for trans in transformations[:max_transforms]:
+                    transforms_chain = " → ".join(trans["transforms"])
+                    transform_line = f"  → {trans['base_form']} ({transforms_chain})"
                     if show_conditions and trans["conditions"]:
                         transform_line += f" [{', '.join(trans['conditions'])}]"
                     output.append(transform_line)
+                    original_segment = trans.get("original_segment")
+                    if original_segment and original_segment != trans["base_form"]:
+                        output.append(f"     Original segment: {original_segment}")
                     for detail in trans.get("transform_details", []) or []:
                         description = (detail.get("description") or "").strip()
                         if not description:
@@ -266,7 +299,7 @@ class JapaneseAnalyzer:
                             continue
                         output.append(f"     {name}:")
                         for desc_line in desc_lines:
-                            output.append(f"       • {desc_line}")
+                            output.append(f"       {desc_line}")
             output.append("")
 
         if len(results) > config.get("max_results_display", 20):
@@ -274,57 +307,12 @@ class JapaneseAnalyzer:
                 f"... and {len(results) - config.get('max_results_display', 20)} more results"
             )
 
-        showInfo("\n".join(output))
-
-    def show_card_analysis(self, results):
-        """Show analysis results for current card"""
-        if not results:
-            showInfo("No Japanese text found in current card.")
-            return
-
-        max_transforms = config.get("max_transforms_per_result", 5)
-        show_conditions = config.get("show_conditions", True)
-
-        output = []
-        for result in results:
-            field_line = f"Field: {result['field']}"
-            expression_value = result.get("expression")
-            if expression_value:
-                field_line += f" (Expression: {expression_value})"
-            output.append(field_line)
-            sentence_text = result.get("sentence", result["text"])
-            output.append(f"Sentence: {sentence_text}")
-            output.append(f"Extracted Term: {result['text']}")
-            output.append(
-                f"Base forms: {', '.join(result['analysis']['base_forms'][:5])}"
-            )
-
-            if result["analysis"]["transformations"]:
-                output.append("Transformations:")
-                for trans in result["analysis"]["transformations"][:max_transforms]:
-                    transform_line = (
-                        f"  → {trans['base_form']} ({' → '.join(trans['transforms'])})"
-                    )
-                    if show_conditions and trans["conditions"]:
-                        transform_line += f" [{', '.join(trans['conditions'])}]"
-                    output.append(transform_line)
-                    original_segment = trans.get("original_segment")
-                    if original_segment and original_segment != trans["base_form"]:
-                        output.append(f"     Original segment: {original_segment}")
-                    for detail in trans.get("transform_details", []) or []:
-                        description = (detail.get("description") or "").strip()
-                        if not description:
-                            continue
-                        name = detail.get("name") or detail.get("id")
-                        desc_lines = description.splitlines()
-                        if not desc_lines:
-                            continue
-                        output.append(f"     {name}: {desc_lines[0]}")
-                        for extra_line in desc_lines[1:]:
-                            output.append(f"       {extra_line}")
-            output.append("")
-
-        showInfo("\n".join(output))
+        showInfo(
+            "\n".join(output),
+            title="Japanese Analysis (Reviewer)"
+            if context == "Reviewer"
+            else "Japanese Analysis (Browser)",
+        )
 
 
 # Initialize the add-on
