@@ -1,0 +1,14 @@
+{
+    "max_deinflect_depth": 10,
+    "max_results_display": 20,
+    "max_transforms_per_result": 5,
+    "show_conditions": false,
+    "target_field": "Sentence",
+    "extract_tags": [
+        "b"
+    ],
+    "min_text_length": 1,
+    "show_browser_context_menu": true,
+    "show_reviewer_context_menu": true,
+    "expression_field": "Expression"
+}
